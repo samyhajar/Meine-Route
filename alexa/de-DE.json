@@ -29,6 +29,62 @@
             "bring mich zum {ziel}"
           ]
         },
+        {
+          "name": "ArrivalIntent",
+          "slots": [{ "name": "ziel", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "wann ich los muss nach {ziel}",
+            "wann ich los muss zu {ziel}",
+            "wann ich los muss zur {ziel}",
+            "wann ich los muss zum {ziel}",
+            "wann muss ich los nach {ziel}",
+            "wann muss ich los zu {ziel}",
+            "wann muss ich los zur {ziel}",
+            "wann muss ich los zum {ziel}",
+            "ich muss pünktlich nach {ziel}",
+            "ich muss pünktlich zu {ziel}",
+            "ich muss pünktlich zur {ziel}",
+            "ich muss pünktlich zum {ziel}",
+            "pünktlich nach {ziel}",
+            "pünktlich zu {ziel}",
+            "pünktlich zur {ziel}",
+            "pünktlich zum {ziel}",
+            "Ankunft bei {ziel}",
+            "Ankunft in {ziel}"
+          ]
+        },
+        {
+          "name": "ArrivalTimeIntent",
+          "slots": [{ "name": "zeit", "type": "AMAZON.TIME" }],
+          "samples": [
+            "um {zeit}",
+            "an um {zeit}",
+            "bis {zeit}",
+            "bis um {zeit}",
+            "spätestens um {zeit}",
+            "Ankunft um {zeit}",
+            "ich muss um {zeit} dort sein",
+            "ich muss um {zeit} da sein",
+            "ich muss bis {zeit} dort sein",
+            "ich muss um {zeit} ankommen",
+            "ich will um {zeit} dort sein"
+          ]
+        },
+        {
+          "name": "HeadsUpIntent",
+          "slots": [
+            { "name": "minuten", "type": "AMAZON.NUMBER" },
+            { "name": "vorlauf", "type": "VORLAUF" }
+          ],
+          "samples": [
+            "{minuten}",
+            "{minuten} Minuten",
+            "{minuten} Minuten vorher",
+            "{minuten} Minuten davor",
+            "{vorlauf}",
+            "{vorlauf} vorher"
+          ]
+        },
         { "name": "AMAZON.YesIntent", "samples": [] },
         { "name": "AMAZON.NoIntent", "samples": [] },
         { "name": "AMAZON.HelpIntent", "samples": [] },
@@ -37,7 +93,16 @@
         { "name": "AMAZON.CancelIntent", "samples": [] },
         { "name": "AMAZON.NavigateHomeIntent", "samples": [] }
       ],
-      "types": []
+      "types": [
+        {
+          "name": "VORLAUF",
+          "values": [
+            { "id": "15", "name": { "value": "eine Viertelstunde", "synonyms": ["Viertelstunde", "eine viertel Stunde"] } },
+            { "id": "30", "name": { "value": "eine halbe Stunde", "synonyms": ["halbe Stunde"] } },
+            { "id": "0", "name": { "value": "keine", "synonyms": ["keinen", "nur einen", "nur einen Timer", "keine Erinnerung"] } }
+          ]
+        }
+      ]
     }
   }
 }

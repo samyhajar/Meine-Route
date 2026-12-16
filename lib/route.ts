@@ -34,6 +34,8 @@ type Plan = {
   trips?: OneOrMany<{ legs: OneOrMany<Leg> }>
 }
 type Journey = { legs: Leg[]; rides: Leg[]; start: number; arrive: number }
+/** When I have to be there, for a route planned by arrival time. */
+type Deadline = { at: number; tomorrow: boolean }
 
 const PLANNER = 'https://www.wienerlinien.at/ogd_routing/XML_TRIP_REQUEST2'
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search'
@@ -49,6 +51,11 @@ const DOWN = 'Ich erreiche den Routenplaner gerade nicht. Versuch es gleich noch
 const list = <T>(x: OneOrMany<T>): T[] => (x == null ? [] : Array.isArray(x) ? x : [x])
 export const minutes = (n: number) => (n === 1 ? '1 Minute' : `${n} Minuten`)
 export const inMinutes = (n: number) => (n === 1 ? 'in einer Minute' : `in ${n} Minuten`)
+// "in 48 Minuten", "in 2 Stunden", "in 3 Stunden und 7 Minuten"
+const inTime = (n: number) =>
+  n < 60
+    ? inMinutes(n)
+    : `in ${n < 120 ? 'einer Stunde' : `${Math.floor(n / 60)} Stunden`}${n % 60 ? ` und ${n % 60 === 1 ? 'einer Minute' : minutes(n % 60)}` : ''}`
 
 // "Mariahilfer Str. 42", "mariahilferstrasse 42" and "Mariahilfer Straße (Neubau) 42" all get the same key,
 // and so do "Bhf. Meidling" and "bahnhof meidling".
@@ -79,11 +86,11 @@ for (const [name, diva] of stopList) STOPS.set(key(name), STOPS.has(key(name)) ?
 // Every German number word from 1 to 999, so that "zweiundvierzig" is looked up instead of parsed.
 const ONES = ' ein zwei drei vier fünf sechs sieben acht neun zehn elf zwölf dreizehn vierzehn fünfzehn sechzehn siebzehn achtzehn neunzehn'.split(' ')
 const TENS = '  zwanzig dreißig vierzig fünfzig sechzig siebzig achtzig neunzig'.split(' ')
+// 0 to 99 in words, 0 as "". "eins" on its own, "ein" only inside "einundzwanzig": the article "ein" is not a house number.
+const numeral = (n: number) => (n === 1 ? 'eins' : n < 20 ? ONES[n] : (n % 10 ? `${ONES[n % 10]}und` : '') + TENS[Math.floor(n / 10)])
 const NUMBER_WORDS = new Map<string, number>()
 for (let n = 1; n < 1000; n++) {
-  const rest = n % 100
-  // "eins" on its own, "ein" only inside "einundzwanzig": the article "ein" is not a house number.
-  const word = rest === 1 ? 'eins' : rest < 20 ? ONES[rest] : (rest % 10 ? `${ONES[rest % 10]}und` : '') + TENS[Math.floor(rest / 10)]
+  const word = numeral(n % 100)
   if (n < 100) NUMBER_WORDS.set(word, n)
   else for (const hundreds of n < 200 ? ['hundert', 'einhundert'] : [`${ONES[Math.floor(n / 100)]}hundert`]) NUMBER_WORDS.set(hundreds + word, n)
 }
@@ -135,14 +142,19 @@ function when({ dateTime: t }: Point, offset: number): number {
   const [hour, minute] = (t.rtTime || t.time).split(':').map(Number)
   return Date.UTC(year, month - 1, day, hour, minute) - offset
 }
-// "10 Uhr 30", "11 Uhr 4", "0 Uhr"
-function clock(instant: number, offset: number): string {
-  const time = new Date(instant + offset)
-  return `${time.getUTCHours()} Uhr${time.getUTCMinutes() ? ` ${time.getUTCMinutes()}` : ''}`
+/**
+ * The Vienna clock time in words: "zehn Uhr dreißig", "elf Uhr vier", "null Uhr". Not in digits: Alexa read
+ * "11 Uhr 38" as "11.38 Uhr achtunddreißig", with the minutes twice.
+ */
+export function clock(instant: number): string {
+  const time = new Date(wallClock(instant))
+  const hour = time.getUTCHours()
+  return `${hour === 1 ? 'ein' : numeral(hour) || 'null'} Uhr${time.getUTCMinutes() ? ` ${numeral(time.getUTCMinutes())}` : ''}`
 }
 
-async function plan(cfg: Config, departWall: number, signal: AbortSignal, destination: Record<string, string>): Promise<Plan> {
-  const at = new Date(departWall).toISOString() // 2026-12-16T10:30:00.000Z, where "Z" is really Vienna time
+/** Asks the planner for trips that leave my stop from `wall` on ("dep"), or that arrive by `wall` ("arr"). */
+async function plan(cfg: Config, wall: number, mode: 'dep' | 'arr', signal: AbortSignal, destination: Record<string, string>): Promise<Plan> {
+  const at = new Date(wall).toISOString() // 2026-12-16T10:30:00.000Z, where "Z" is really Vienna time
   const params = new URLSearchParams({
     outputFormat: 'JSON',
     language: 'de',
@@ -153,7 +165,7 @@ async function plan(cfg: Config, departWall: number, signal: AbortSignal, destin
     ...destination,
     itdDate: at.slice(0, 10).replaceAll('-', ''),
     itdTime: at.slice(11, 16).replace(':', ''),
-    itdTripDateTimeDepArr: 'dep',
+    itdTripDateTimeDepArr: mode,
     calcNumberOfTrips: '2',
   })
   const res = await fetch(`${PLANNER}?${params}`, { cache: 'no-store', signal })
@@ -216,8 +228,8 @@ async function lookup(text: string): Promise<Place | null> {
   return place
 }
 
-/** The whole answer for one journey. */
-function describe(journey: Journey, name: string, now: number, offset: number, cfg: Config): Answer {
+/** The whole answer for one journey. With `by`: for a route planned by arrival time. */
+function describe(journey: Journey, name: string, now: number, offset: number, cfg: Config, by?: Deadline): Answer {
   const { legs, rides, start, arrive } = journey
   const board = when(rides[0].points[0], offset)
   const leaveAt = start - cfg.walkMinutes * 60_000
@@ -232,12 +244,19 @@ function describe(journey: Journey, name: string, now: number, offset: number, c
     return `${where}${vehicle(leg.mode)} bis ${to}`
   })
   const lastWalk = legs.at(-1)!.mode.product === WALK ? Number(legs.at(-1)!.timeMinute) : 0
+  const ride = (steps.length > 4 ? steps.slice(0, 2) : steps).join(', dann ')
   const text = [
     `Zu ${name}:`,
-    leaveIn > 0 ? `Geh ${inMinutes(leaveIn)} los.` : 'Geh jetzt los!',
-    `Nimm um ${clock(board, offset)} ${(steps.length > 4 ? steps.slice(0, 2) : steps).join(', dann ')}.`,
+    ...(by
+      ? [
+          `Damit du ${by.tomorrow ? 'morgen ' : ''}um ${clock(by.at)} dort bist, ${leaveIn < 1 ? 'musst du jetzt sofort los.' : `geh um ${clock(leaveAt)} los, also ${inTime(leaveIn)}.`}`,
+          `Nimm ${ride}.`,
+        ]
+      : [leaveIn > 0 ? `Geh ${inMinutes(leaveIn)} los.` : 'Geh jetzt los!', `Nimm um ${clock(board)} ${ride}.`]),
     steps.length > 4 ? `Danach steigst du noch ${steps.length - 2} Mal um.` : lastWalk >= 2 ? `Danach ${minutes(lastWalk)} zu Fuß.` : '',
-    `Du bist um ${clock(arrive, offset)} dort.`,
+    `Du bist um ${clock(arrive)} dort.`,
+    // Planned hours ahead, there is no timer offer. Say why.
+    by && leaveIn > 120 ? 'Timer kann ich erst zwei Stunden vorher stellen.' : '',
   ]
   return {
     text: text.filter(Boolean).join(' '),
@@ -250,20 +269,31 @@ function describe(journey: Journey, name: string, now: number, offset: number, c
   }
 }
 
-/** What Alexa should say for a destination. Never throws, and never logs the destination. */
-export async function route(ziel: string, now = Date.now(), cfg: Config = defaultConfig): Promise<Answer> {
+/**
+ * What Alexa should say for a destination. With `arriveBy`, a Vienna time such as "14:00": the latest
+ * connection that is there by then. Never throws, and never logs the destination.
+ */
+export async function route(ziel: string, now = Date.now(), cfg: Config = defaultConfig, arriveBy?: string): Promise<Answer> {
   try {
-    // shortcut: one clock offset for the whole trip, so a trip across the night of a clock change is an hour
-    // off. Upgrade to Temporal when Node ships it.
-    const offset = wallClock(now) - Math.floor(now / 60_000) * 60_000
-    // I can be at my stop after my walking minutes, so ask for departures from then.
-    const earliest = Math.floor(now / 60_000) * 60_000 + cfg.walkMinutes * 60_000
+    const minute = Math.floor(now / 60_000) * 60_000
+    // shortcut: one clock offset for the whole trip, so a trip across the night of a clock change, or an arrival
+    // time on the day after one, is an hour off. Upgrade to Temporal when Node ships it.
+    const offset = wallClock(now) - minute
+    // I can be at my stop after my walking minutes, so only departures from then on count.
+    const earliest = minute + cfg.walkMinutes * 60_000
+    let by: Deadline | undefined
+    if (arriveBy) {
+      const [hour, min] = arriveBy.split(':').map(Number)
+      const today = new Date(minute + offset).setUTCHours(hour, min) - offset
+      // A time that has already passed today means tomorrow.
+      by = today > now ? { at: today, tomorrow: false } : { at: today + 24 * 60 * 60_000, tomorrow: true }
+    }
     const stop = STOPS.get(key(ziel))
     const house = stop ? undefined : address(ziel)
     // Only place names go to Nominatim: never a stop the planner knows, never an address with a house number.
     const place = stop || house ? null : await lookup(ziel)
     const signal = AbortSignal.timeout(4000) // for all planner requests of this question together
-    const ask = (destination: Record<string, string>) => plan(cfg, earliest + offset, signal, destination)
+    const ask = (destination: Record<string, string>) => plan(cfg, (by?.at ?? earliest) + offset, by ? 'arr' : 'dep', signal, destination)
 
     let name: string
     let found: Plan
@@ -305,19 +335,27 @@ export async function route(ziel: string, now = Date.now(), cfg: Config = defaul
         start: when(legs[0].points[0], offset),
         arrive: when(legs.at(-1)!.points.at(-1)!, offset),
       }))
-      .filter((journey) => journey.start >= earliest) // the planner also returns one trip that has already left
+      // The planner also returns one trip that has already left and, asked by arrival time, trips that come too late.
+      .filter((journey) => journey.start >= earliest && (!by || journey.arrive <= by.at))
       .sort((a, b) => a.arrive - b.arrive)
-    // The earliest arrival wins, but within 3 minutes of it fewer changes win.
-    const best = journeys.filter((journey) => journey.arrive - journeys[0].arrive <= 3 * 60_000).sort((a, b) => a.rides.length - b.rides.length)[0]
+    const best = by
+      ? // By arrival time: the latest one that I can still catch.
+        journeys.toSorted((a, b) => b.start - a.start)[0]
+      : // The earliest arrival wins, but within 3 minutes of it fewer changes win.
+        journeys.filter((journey) => journey.arrive - journeys[0].arrive <= 3 * 60_000).sort((a, b) => a.rides.length - b.rides.length)[0]
 
     // For a destination next to my stop the planner returns no trips, only the walking minutes from the stop.
     const near = list(found.destination?.itdOdvAssignedStops).find((s) => s.stopID === cfg.diva)
     const onFoot = best && !best.rides.length ? (best.arrive - best.start) / 60_000 : near ? Number(near.distanceTime) : undefined
-    if (onFoot !== undefined && (!best || !best.rides.length || earliest + onFoot * 60_000 < best.arrive))
+    if (onFoot !== undefined && (!best || !best.rides.length || (!by && earliest + onFoot * 60_000 < best.arrive)))
       return { text: `Zu ${name}: Zu Fuß bist du am schnellsten, etwa ${minutes(onFoot)} ab der Haltestelle ${cfg.stop}.`, found: name }
-    if (!best) return { text: NO_ROUTE, found: name }
+    if (!best) {
+      // Trips, but none that I can catch and that is on time.
+      const late = by && list(found.trips).length ? `Zu ${name}: Ich finde keine Verbindung, mit der du ${by.tomorrow ? 'morgen ' : ''}um ${clock(by.at)} dort bist.` : NO_ROUTE
+      return { text: late, found: name }
+    }
     return {
-      ...describe(best, name, now, offset, cfg),
+      ...describe(best, name, now, offset, cfg, by),
       found: name,
       legs: best.legs.map((leg) => {
         const [from, to] = [leg.points[0], leg.points.at(-1)!].map((p) => `${p.name} ${p.dateTime.rtTime || p.dateTime.time}`)

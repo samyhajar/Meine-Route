@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import { afterEach, mock, test } from 'node:test'
-import { address, route, type Config } from '../lib/route.ts'
+import { address, clock, route, type Config } from '../lib/route.ts'
 import { leg, NOW, serve, slow, trip, type Call } from './helpers.ts'
 
 // Its own config, so these sentences don't change when route.config.json does. NOW is 10:15, so with
 // 10 walking minutes the planner is asked for departures from 10:25.
 const config: Config = { stop: 'Scheibenbergstraße', diva: '60201202', walkMinutes: 10 }
-const ask = (ziel: string, now = NOW) => route(ziel, now, config)
+const ask = async (ziel: string, now = NOW, arriveBy?: string) => {
+  const answer = await route(ziel, now, config, arriveBy)
+  // Alexa read "11 Uhr 38" as "11.38 Uhr achtunddreißig", so no clock time may have a digit next to "Uhr".
+  assert.doesNotMatch(answer.text, /\d\s*Uhr|Uhr\s*\d/)
+  return answer
+}
+/** A Vienna time on the test day, such as "13:22". */
+const at = (time: string) => Date.parse(`2026-12-16T${time}:00+01:00`)
 
 const NOT_FOUND = 'Das habe ich nicht gefunden. Sag mir am besten die Straße mit Hausnummer.'
 const DOWN = 'Ich erreiche den Routenplaner gerade nicht. Versuch es gleich noch einmal.'
@@ -19,7 +26,7 @@ const toGerngross = trip(
   leg('', 'Wien Neubaugasse', '11:00', 'Wien, Mariahilfer Straße 42-48', '11:04'),
 )
 const SPOKEN =
-  'Geh in 5 Minuten los. Nimm um 10 Uhr 30 die Linie 41 bis Gersthof, dann die S45 bis Ottakring, dann die U3 bis Neubaugasse. Danach 4 Minuten zu Fuß. Du bist um 11 Uhr 4 dort.'
+  'Geh in 5 Minuten los. Nimm um zehn Uhr dreißig die Linie 41 bis Gersthof, dann die S45 bis Ottakring, dann die U3 bis Neubaugasse. Danach 4 Minuten zu Fuß. Du bist um elf Uhr vier dort.'
 const tram = (dep = '10:30', arr = '10:35') => leg('41', 'Wien Scheibenbergstraße', dep, 'Wien Gersthof (Gentzgasse)', arr)
 
 const exact = (trips: unknown) => ({ destination: { points: { point: { name: 'Wien, Irgendwo' } } }, trips })
@@ -59,7 +66,7 @@ test('a stop name goes to the planner by its DIVA number, and never to Nominatim
   const answer = await ask('praterstern')
   assert.equal(
     answer.text,
-    'Zu Praterstern: Geh in 13 Minuten los. Nimm um 10 Uhr 38 die Linie 41 bis Schottentor, dann die U2 bis Praterstern. Du bist um 11 Uhr 7 dort.',
+    'Zu Praterstern: Geh in 13 Minuten los. Nimm um zehn Uhr achtunddreißig die Linie 41 bis Schottentor, dann die U2 bis Praterstern. Du bist um elf Uhr sieben dort.',
   )
   assert.deepEqual(answer.timer, { leaveAt: NOW + 13 * 60_000, line: 'die Linie 41', walkMinutes: 10 })
   assert.equal(calls.length, 1)
@@ -239,7 +246,7 @@ test('if Nominatim finds nothing, a place the planner knows by exactly that name
 test('one leg, also when the planner sends single objects instead of lists', async () => {
   serve({ planner: () => exact({ legs: tram() }) })
   const answer = await ask('Gersthof')
-  assert.equal(answer.text, 'Zu Gersthof: Geh in 5 Minuten los. Nimm um 10 Uhr 30 die Linie 41 bis Gersthof. Du bist um 10 Uhr 35 dort.')
+  assert.equal(answer.text, 'Zu Gersthof: Geh in 5 Minuten los. Nimm um zehn Uhr dreißig die Linie 41 bis Gersthof. Du bist um zehn Uhr fünfunddreißig dort.')
   assert.deepEqual(answer.legs, ['Straßenbahn 41 | Wien Scheibenbergstraße 10:30 → Wien Gersthof (Gentzgasse) 10:35 | 5 min'])
 })
 
@@ -258,7 +265,7 @@ test('a bus, a change at another stop, and a short walk at the end that is not w
   })
   assert.equal(
     (await ask('Neustift am Walde')).text,
-    'Zu Neustift am Walde: Geh in 20 Minuten los. Nimm um 10 Uhr 45 die Linie 41 bis Türkenschanzplatz, dann ab Hardtgasse den Bus 10A bis Gatterburggasse, dann den Bus 35A bis Neustift am Walde. Du bist um 11 Uhr 23 dort.',
+    'Zu Neustift am Walde: Geh in 20 Minuten los. Nimm um zehn Uhr fünfundvierzig die Linie 41 bis Türkenschanzplatz, dann ab Hardtgasse den Bus 10A bis Gatterburggasse, dann den Bus 35A bis Neustift am Walde. Du bist um elf Uhr dreiundzwanzig dort.',
   )
 })
 
@@ -268,7 +275,7 @@ test('a trip that starts with a walk to another stop: leave for the walk, and th
       exact([trip(leg('', 'Wien Scheibenbergstraße', '10:30', 'Wien Erndtgasse', '10:36'), leg('10A', 'Wien Erndtgasse', '10:38', 'Wien Heiligenstadt S U', '10:50'))]),
   })
   const answer = await ask('bahnhof heiligenstadt') // "Bhf. Heiligenstadt" in the stop list
-  assert.equal(answer.text, 'Zu Bahnhof Heiligenstadt: Geh in 5 Minuten los. Nimm um 10 Uhr 38 ab Erndtgasse den Bus 10A bis Heiligenstadt. Du bist um 10 Uhr 50 dort.')
+  assert.equal(answer.text, 'Zu Bahnhof Heiligenstadt: Geh in 5 Minuten los. Nimm um zehn Uhr achtunddreißig ab Erndtgasse den Bus 10A bis Heiligenstadt. Du bist um zehn Uhr fünfzig dort.')
   assert.deepEqual(answer.timer, { leaveAt: NOW + 5 * 60_000, line: 'der Bus 10A', walkMinutes: 18 })
 })
 
@@ -287,7 +294,7 @@ test('more than 4 vehicles: only the first two steps and the arrival time', asyn
   })
   assert.equal(
     (await ask('Liesing')).text,
-    'Zu Liesing: Geh in 5 Minuten los. Nimm um 10 Uhr 30 die Linie 41 bis Gersthof, dann die S45 bis Hütteldorf. Danach steigst du noch 3 Mal um. Du bist um 12 Uhr dort.',
+    'Zu Liesing: Geh in 5 Minuten los. Nimm um zehn Uhr dreißig die Linie 41 bis Gersthof, dann die S45 bis Hütteldorf. Danach steigst du noch 3 Mal um. Du bist um zwölf Uhr dort.',
   )
 })
 
@@ -297,10 +304,10 @@ test('the earliest arrival wins, but within 3 minutes of it fewer changes win', 
   const left = trip(leg('41', 'Wien Scheibenbergstraße', '10:22', 'Wien Westbahnhof', '10:40')) // before I can be at the stop
 
   serve({ planner: () => exact([left, withChange('11:04'), direct('11:07')]) })
-  assert.match((await ask('Westbahnhof')).text, /Nimm um 10 Uhr 32 die Linie 41 bis Westbahnhof\. Du bist um 11 Uhr 7 dort\.$/)
+  assert.match((await ask('Westbahnhof')).text, /Nimm um zehn Uhr zweiunddreißig die Linie 41 bis Westbahnhof\. Du bist um elf Uhr sieben dort\.$/)
 
   serve({ planner: () => exact([left, direct('11:08'), withChange('11:04')]) })
-  assert.match((await ask('Westbahnhof')).text, /dann die U6 bis Westbahnhof\. Du bist um 11 Uhr 4 dort\.$/)
+  assert.match((await ask('Westbahnhof')).text, /dann die U6 bis Westbahnhof\. Du bist um elf Uhr vier dort\.$/)
 })
 
 test('walking only', async () => {
@@ -323,7 +330,7 @@ test('a time past midnight', async () => {
   const lateEvening = Date.parse('2026-12-16T22:50:00Z') // 23:50 in Vienna
   const calls = serve({ planner: () => exact([trip(leg('41', 'Wien Scheibenbergstraße', '00:05', 'Wien Schottentor', '00:30', '17.12.2026'))]) })
   const answer = await ask('Schottentor', lateEvening)
-  assert.equal(answer.text, 'Zu Schottentor: Geh in 5 Minuten los. Nimm um 0 Uhr 5 die Linie 41 bis Schottentor. Du bist um 0 Uhr 30 dort.')
+  assert.equal(answer.text, 'Zu Schottentor: Geh in 5 Minuten los. Nimm um null Uhr fünf die Linie 41 bis Schottentor. Du bist um null Uhr dreißig dort.')
   assert.equal(answer.timer?.leaveAt, lateEvening + 5 * 60_000)
   assert.deepEqual([calls[0].url.searchParams.get('itdDate'), calls[0].url.searchParams.get('itdTime')], ['20261217', '0000'])
 })
@@ -331,14 +338,14 @@ test('a time past midnight', async () => {
 test('summer time: Vienna is two hours ahead of UTC', async () => {
   const calls = serve({ planner: () => exact([trip(leg('41', 'Wien Scheibenbergstraße', '12:30', 'Wien Gersthof', '12:35', '01.07.2026'))]) })
   const answer = await ask('Gersthof', Date.parse('2026-07-01T10:15:00Z')) // 12:15 in Vienna
-  assert.match(answer.text, /^Zu Gersthof: Geh in 5 Minuten los\. Nimm um 12 Uhr 30 /)
+  assert.match(answer.text, /^Zu Gersthof: Geh in 5 Minuten los\. Nimm um zwölf Uhr dreißig /)
   assert.equal(calls[0].url.searchParams.get('itdTime'), '1225')
 })
 
 test('no time left: "Geh jetzt los!", and no timer below 2 minutes', async () => {
   serve({ planner: () => exact([trip(tram('10:25', '10:30'))]) })
   const now = await ask('Gersthof')
-  assert.match(now.text, /^Zu Gersthof: Geh jetzt los! Nimm um 10 Uhr 25 /)
+  assert.match(now.text, /^Zu Gersthof: Geh jetzt los! Nimm um zehn Uhr fünfundzwanzig /)
   assert.equal(now.timer, undefined)
 
   serve({ planner: () => exact([trip(tram('10:26', '10:31'))]) })
@@ -385,4 +392,126 @@ test('a slow or broken service: an apology, within the time limits, and the dest
     assert.ok(!JSON.stringify(errors.mock.calls[0].arguments).includes('Geheimziel'), 'the destination was logged')
     mock.restoreAll()
   }
+})
+
+test('clock times are said in words, each part once', () => {
+  // The two times that Alexa read with the minutes twice, as "11.38 Uhr achtunddreißig" and "12.13 Uhr dreizehn".
+  assert.equal(clock(at('11:38')), 'elf Uhr achtunddreißig')
+  assert.equal(clock(at('12:13')), 'zwölf Uhr dreizehn')
+  for (const [time, spoken] of [
+    ['00:00', 'null Uhr'],
+    ['00:05', 'null Uhr fünf'],
+    ['01:01', 'ein Uhr eins'],
+    ['07:16', 'sieben Uhr sechzehn'],
+    ['10:30', 'zehn Uhr dreißig'],
+    ['14:00', 'vierzehn Uhr'],
+    ['17:47', 'siebzehn Uhr siebenundvierzig'],
+    ['21:21', 'einundzwanzig Uhr einundzwanzig'],
+    ['23:59', 'dreiundzwanzig Uhr neunundfünfzig'],
+  ])
+    assert.equal(clock(at(time)), spoken)
+  // Every minute of a day: words only, and no word twice in a row.
+  for (let minute = 0; minute < 1440; minute++) {
+    const spoken = clock(at('00:00') + minute * 60_000)
+    assert.match(spoken, /^[a-zäöüß]+ Uhr( [a-zäöüß]+)?$/)
+  }
+  assert.equal(clock(Date.parse('2026-07-01T10:38:00Z')), 'zwölf Uhr achtunddreißig') // summer time
+})
+
+// What the planner really answers when asked by arrival time: the last trips that are on time, and one that is late.
+const toPraterstern = (dep: string, change: string, arr: string, date?: string) =>
+  trip(
+    leg('41', 'Wien Scheibenbergstraße', dep, 'Wien Schottentor (Tiefgeschoß)', change, date),
+    leg('U2', 'Wien Schottentor', change, 'Wien Praterstern', arr, date),
+  )
+const byTwo = (date?: string) =>
+  exact([toPraterstern('13:20', '13:41', '13:48', date), toPraterstern('13:32', '13:50', '13:54', date), toPraterstern('13:38', '13:59', '14:08', date)])
+const BY_TWO = 'Nimm die Linie 41 bis Schottentor, dann die U2 bis Praterstern. Du bist um dreizehn Uhr vierundfünfzig dort.'
+
+test('arrive by 14:00: the planner is asked by arrival time, and the latest connection that is still on time wins', async () => {
+  const calls = serve({ planner: () => byTwo() })
+  const answer = await ask('Praterstern', at('12:34'), '14:00')
+  assert.equal(
+    answer.text,
+    `Zu Praterstern: Damit du um vierzehn Uhr dort bist, geh um dreizehn Uhr zweiundzwanzig los, also in 48 Minuten. ${BY_TWO}`,
+  )
+  // Leaving home is my walking minutes before the tram, and close enough for a timer.
+  assert.deepEqual(answer.timer, { leaveAt: at('13:22'), line: 'die Linie 41', walkMinutes: 10 })
+  assert.equal(calls.length, 1)
+  const query = Object.fromEntries(calls[0].url.searchParams)
+  assert.deepEqual(
+    [query.type_origin, query.name_origin, query.itdDate, query.itdTime, query.itdTripDateTimeDepArr, query.calcNumberOfTrips],
+    ['stopID', '60201202', '20261216', '1400', 'arr', '2'],
+  )
+})
+
+test('arrive by 14:00, asked hours before: the time until leaving in hours, and no timer because Alexa allows 2 hours at most', async () => {
+  serve({ planner: () => byTwo() })
+  const answer = await ask('Praterstern', NOW, '14:00')
+  assert.equal(
+    answer.text,
+    `Zu Praterstern: Damit du um vierzehn Uhr dort bist, geh um dreizehn Uhr zweiundzwanzig los, also in 3 Stunden und 7 Minuten. ${BY_TWO} Timer kann ich erst zwei Stunden vorher stellen.`,
+  )
+  assert.equal(answer.timer, undefined)
+
+  // Exactly 2 hours before leaving a timer is possible, and a full hour is said without minutes.
+  const twoHours = await ask('Praterstern', at('11:22'), '14:00')
+  assert.match(twoHours.text, /, also in 2 Stunden\. Nimm .* dort\.$/)
+  assert.equal(twoHours.timer?.leaveAt, at('13:22'))
+  assert.match((await ask('Praterstern', at('12:21'), '14:00')).text, /, also in einer Stunde und einer Minute\. /)
+})
+
+test('arrive by a time that has already passed today: tomorrow, and the answer says so', async () => {
+  const calls = serve({ planner: () => byTwo('17.12.2026') })
+  const answer = await ask('Praterstern', at('15:00'), '14:00')
+  assert.equal(
+    answer.text,
+    `Zu Praterstern: Damit du morgen um vierzehn Uhr dort bist, geh um dreizehn Uhr zweiundzwanzig los, also in 22 Stunden und 22 Minuten. ${BY_TWO} Timer kann ich erst zwei Stunden vorher stellen.`,
+  )
+  assert.deepEqual([calls[0].url.searchParams.get('itdDate'), calls[0].url.searchParams.get('itdTime')], ['20261217', '1400'])
+
+  // Exactly now counts as passed.
+  await ask('Praterstern', at('14:00'), '14:00')
+  assert.equal(calls[1].url.searchParams.get('itdDate'), '20261217')
+})
+
+test('arrive by 14:00 when I have to leave this minute: "musst du jetzt sofort los", and no timer', async () => {
+  serve({ planner: () => byTwo() })
+  for (const now of [at('13:22'), at('13:21') + 30_000]) {
+    const answer = await ask('Praterstern', now, '14:00')
+    assert.equal(answer.text, `Zu Praterstern: Damit du um vierzehn Uhr dort bist, musst du jetzt sofort los. ${BY_TWO}`)
+    assert.equal(answer.timer, undefined)
+  }
+  // One minute left: a time to leave, but still no timer.
+  const soon = await ask('Praterstern', at('13:21'), '14:00')
+  assert.match(soon.text, /geh um dreizehn Uhr zweiundzwanzig los, also in einer Minute\. /)
+  assert.equal(soon.timer, undefined)
+})
+
+test('arrive by 14:00 when no connection that I can still reach is on time: says so', async () => {
+  // At 13:40 I am at the stop at 13:50: the trams that are on time have left, and the next one is late.
+  serve({ planner: () => byTwo() })
+  assert.deepEqual(await ask('Praterstern', at('13:40'), '14:00'), {
+    text: 'Zu Praterstern: Ich finde keine Verbindung, mit der du um vierzehn Uhr dort bist.',
+    found: 'Praterstern',
+  })
+  serve({ planner: () => exact(null) })
+  assert.deepEqual(await ask('Praterstern', at('12:34'), '14:00'), { text: 'Dafür finde ich gerade keine Verbindung.', found: 'Praterstern' })
+})
+
+test('arrive by 14:00 at an address: both planner requests ask by arrival time', async () => {
+  const calls = serve({
+    planner: (query) =>
+      query.get('type_destination') === 'any'
+        ? { destination: { points: [house('Mariahilfer Gürtel', '34', '1060'), house('Mariahilfer Straße', '42-48')] }, trips: null }
+        : byTwo(),
+  })
+  assert.match((await ask('Mariahilfer Straße 42', at('12:34'), '14:00')).text, /^Zu Mariahilfer Straße 42: Damit du um vierzehn Uhr dort bist, /)
+  assert.deepEqual(
+    calls.map(({ url }) => [url.searchParams.get('itdTripDateTimeDepArr'), url.searchParams.get('itdTime')]),
+    [
+      ['arr', '1400'],
+      ['arr', '1400'],
+    ],
+  )
 })
