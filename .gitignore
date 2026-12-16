@@ -1,0 +1,7 @@
+node_modules
+.next
+.vercel
+.env*
+graphify-out
+next-env.d.ts
+*.tsbuildinfo

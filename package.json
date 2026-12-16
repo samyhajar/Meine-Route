@@ -1,0 +1,29 @@
+{
+  "name": "meine-route",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "stops": "node scripts/stops.ts",
+    "build": "node scripts/stops.ts && next build",
+    "start": "next start",
+    "test": "node --test \"test/*.test.ts\"",
+    "route": "node scripts/route.ts"
+  },
+  "dependencies": {
+    "ask-sdk-core": "^2.14.0",
+    "ask-sdk-express-adapter": "^2.14.0",
+    "ask-sdk-model": "^1.86.0",
+    "next": "^16.5.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "typescript": "^7.0.2"
+  }
+}

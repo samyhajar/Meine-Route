@@ -1,0 +1,43 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "meine route",
+      "intents": [
+        {
+          "name": "RouteIntent",
+          "slots": [{ "name": "ziel", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "nach {ziel}",
+            "zu {ziel}",
+            "zur {ziel}",
+            "zum {ziel}",
+            "wie ich nach {ziel} komme",
+            "wie ich zu {ziel} komme",
+            "wie ich zur {ziel} komme",
+            "wie ich zum {ziel} komme",
+            "wie komme ich nach {ziel}",
+            "wie komme ich zu {ziel}",
+            "wie komme ich zur {ziel}",
+            "wie komme ich zum {ziel}",
+            "ich möchte nach {ziel}",
+            "ich möchte zu {ziel}",
+            "ich möchte zur {ziel}",
+            "ich möchte zum {ziel}",
+            "bring mich nach {ziel}",
+            "bring mich zu {ziel}",
+            "bring mich zur {ziel}",
+            "bring mich zum {ziel}"
+          ]
+        },
+        { "name": "AMAZON.YesIntent", "samples": [] },
+        { "name": "AMAZON.NoIntent", "samples": [] },
+        { "name": "AMAZON.HelpIntent", "samples": [] },
+        { "name": "AMAZON.FallbackIntent", "samples": [] },
+        { "name": "AMAZON.StopIntent", "samples": [] },
+        { "name": "AMAZON.CancelIntent", "samples": [] },
+        { "name": "AMAZON.NavigateHomeIntent", "samples": [] }
+      ],
+      "types": []
+    }
+  }
+}
