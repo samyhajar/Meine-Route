@@ -11,7 +11,7 @@
     "build": "node scripts/stops.ts && next build",
     "start": "next start",
     "test": "node --test \"test/*.test.ts\"",
-    "route": "node scripts/route.ts"
+    "route": "node --env-file-if-exists=.env.local scripts/route.ts"
   },
   "dependencies": {
     "ask-sdk-core": "^2.14.0",

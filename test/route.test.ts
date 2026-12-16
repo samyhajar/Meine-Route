@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { afterEach, mock, test } from 'node:test'
+import { savedPlace } from '../lib/places.ts'
 import { address, clock, route, type Config } from '../lib/route.ts'
-import { leg, NOW, serve, slow, trip, type Call } from './helpers.ts'
+import { house, leg, NOW, serve, slow, trip, type Call } from './helpers.ts'
 
 // Its own config, so these sentences don't change when route.config.json does. NOW is 10:15, so with
 // 10 walking minutes the planner is asked for departures from 10:25.
@@ -39,19 +40,13 @@ const hit = (name: string, road: string, extra: object = {}) => ({
   address: { road, 'ISO3166-2-lvl4': 'AT-9' },
   ...extra,
 })
-const house = (street: string, buildingNumber: string, postcode = '1070', place = 'Wien') => ({
-  name: `${place}, ${street}  ${buildingNumber}`,
-  anyType: 'singlehouse',
-  object: `${street} `,
-  street: `${street} `,
-  buildingNumber,
-  postcode,
-  ref: { place, coords: '16.353372,48.199710' },
-})
 const sentTo = (calls: Call[], host: string) => calls.filter((call) => call.url.hostname.includes(host))
 const destination = ({ url }: Call) => [url.searchParams.get('type_destination'), url.searchParams.get('name_destination')]
 
-afterEach(() => mock.restoreAll())
+afterEach(() => {
+  mock.restoreAll()
+  delete process.env.SAVED_PLACES
+})
 
 test('a stop name goes to the planner by its DIVA number, and never to Nominatim', async () => {
   const calls = serve({
@@ -114,12 +109,21 @@ test('a shop name is looked up with Nominatim in Vienna, routed by its coordinat
   assert.equal(sentTo(calls, 'wienerlinien').length, 2)
 })
 
-test('Nominatim gets at most one request per second', async () => {
+test('Nominatim gets at most one request per second, also after a request that went out late', async () => {
   const calls = serve({ nominatim: () => [], planner: () => ({ destination: { points: null }, trips: null }) })
   await ask('erster laden')
+  // The wait before the second request takes 200 ms too long, as timers do on a busy machine.
+  const timeout = globalThis.setTimeout
+  let late = 200
+  mock.method(globalThis, 'setTimeout', (fn: () => void, ms = 0) => {
+    const extra = late
+    late = 0
+    return timeout(fn, ms + extra)
+  })
   await ask('zweiter laden')
-  const [first, second] = sentTo(calls, 'nominatim')
-  assert.ok(second.at - first.at >= 990, `only ${second.at - first.at} ms apart`)
+  await ask('dritter laden')
+  const [first, second, third] = sentTo(calls, 'nominatim')
+  for (const gap of [second.at - first.at, third.at - second.at]) assert.ok(gap >= 990, `only ${gap} ms apart`)
 })
 
 test('an address goes to the planner only, and the house that fits is asked for again by its coordinates', async () => {
@@ -514,4 +518,103 @@ test('arrive by 14:00 at an address: both planner requests ask by arrival time',
       ['arr', '1400'],
     ],
   )
+})
+
+// Saved places. Mama's real address is private and only in the environment variable SAVED_PLACES, so this one is invented.
+const MAMA = 'Erfundene Gasse 3'
+const NOT_SAVED = 'Diesen Ort habe ich nicht gespeichert.'
+const gym = { points: { point: house('Dominikanerbastei', '15', '1010') } }
+const logged = (log: { mock: { calls: { arguments: unknown[] }[] } }) => JSON.stringify(log.mock.calls.map((call) => call.arguments))
+
+test('a saved place is matched by its whole name, whatever the case, with or without articles and "meine"', () => {
+  process.env.SAVED_PLACES = JSON.stringify({ Mama: MAMA })
+  for (const said of ['Gym', 'gym', 'GYM', 'dem Gym', 'zum Gym', 'nach dem Gym', 'ins Gym', 'mein Gym', 'Fitness', 'Fitnessstudio', 'fitness studio', 'Fitnesscenter', 'John Reed', 'Training', 'zum Training', 'dschim', 'Jim'])
+    assert.deepEqual(savedPlace(said), { name: 'Gym', say: 'Zum Gym', address: 'Dominikanerbastei 15' }, said)
+  for (const said of ['Mama', 'mama', 'meine Mama', 'meiner Mama', 'zur Mama', 'zu Mama', 'zu meiner Mama', 'die Mama', 'Mutter', 'meine Mutter', 'meiner Mutter', 'Mom'])
+    assert.deepEqual(savedPlace(said), { name: 'Mama', say: 'Zur Mama', address: MAMA }, said)
+  // Only the whole destination counts: a street or a shop that starts the same way is something else.
+  for (const said of ['Mariahilfer Straße', 'Mama Liu', 'Mamamia', 'Gymnasium', 'Gymnasiumstraße 3', 'Jimmy', 'Trainingszentrum', 'Fitnessgasse', 'zum', ''])
+    assert.equal(savedPlace(said), undefined, said)
+})
+
+test('"zum Gym": the saved address goes straight to the planner, never to Nominatim, and the answer starts with "Zum Gym"', async () => {
+  const calls = serve({ planner: () => ({ destination: gym, trips: [toGerngross] }) })
+  const names = ['zum Gym', 'dem Gym', 'Fitnessstudio', 'john reed', 'dschim']
+  for (const said of names) {
+    const answer = await ask(said)
+    assert.equal(answer.text, `Zum Gym: ${SPOKEN}`, said)
+    assert.equal(answer.found, 'Gym')
+    assert.deepEqual(answer.timer, { leaveAt: NOW + 5 * 60_000, line: 'die Linie 41', walkMinutes: 10 })
+  }
+  // serve() has no answer for Nominatim, so every request went to the planner, as an address.
+  assert.deepEqual(calls.map(destination), names.map(() => ['any', 'Wien, Dominikanerbastei 15']))
+  assert.equal(calls[0].url.searchParams.get('anyObjFilter_destination'), '8')
+})
+
+test('"zur Mama": the address comes from SAVED_PLACES, for a route from now and for one by arrival time', async () => {
+  process.env.SAVED_PLACES = JSON.stringify({ Mama: MAMA })
+  const calls = serve({
+    planner: (query) => ({
+      destination: { points: { point: house('Erfundene Gasse', '3') } },
+      trips: query.get('itdTripDateTimeDepArr') === 'arr' ? byTwo().trips : [toGerngross],
+    }),
+  })
+  assert.equal((await ask('meiner Mama')).text, `Zur Mama: ${SPOKEN}`)
+  // Written with postcode and city, as on an envelope: only street and house number are asked for.
+  process.env.SAVED_PLACES = JSON.stringify({ Mama: `${MAMA}, 1020 Wien` })
+  const answer = await ask('zur Mama', at('12:34'), '14:00')
+  assert.equal(answer.text, `Zur Mama: Damit du um vierzehn Uhr dort bist, geh um dreizehn Uhr zweiundzwanzig los, also in 48 Minuten. ${BY_TWO}`)
+  assert.equal(answer.found, 'Mama')
+  assert.deepEqual(answer.timer, { leaveAt: at('13:22'), line: 'die Linie 41', walkMinutes: 10 })
+  assert.deepEqual(calls.map(destination), [
+    ['any', `Wien, ${MAMA}`],
+    ['any', `Wien, ${MAMA}`],
+  ])
+  assert.deepEqual(calls.map(({ url }) => url.searchParams.get('itdTripDateTimeDepArr')), ['dep', 'arr'])
+})
+
+test('the saved name also starts the walking answer and the too-late answer', async () => {
+  serve({ planner: () => ({ destination: { ...gym, itdOdvAssignedStops: [{ stopID: '60201202', distanceTime: '2' }] }, trips: null }) })
+  assert.deepEqual(await ask('Gym'), { text: 'Zum Gym: Zu Fuß bist du am schnellsten, etwa 2 Minuten ab der Haltestelle Scheibenbergstraße.', found: 'Gym' })
+  serve({ planner: () => ({ destination: gym, trips: byTwo().trips }) })
+  assert.deepEqual(await ask('Gym', at('13:40'), '14:00'), { text: 'Zum Gym: Ich finde keine Verbindung, mit der du um vierzehn Uhr dort bist.', found: 'Gym' })
+})
+
+test('SAVED_PLACES missing or broken: "Diesen Ort habe ich nicht gespeichert." without any request, and everything else still works', async () => {
+  const log = mock.method(console, 'error', () => {})
+  const calls = serve({ planner: () => ({ destination: gym, trips: [toGerngross] }) })
+  for (const value of [undefined, '', '{', 'null', '[]', '7', `"${MAMA}"`, '{"Mama":3}', '{"Mama":""}', `{"Papa":"${MAMA}"}`, `{"Mama":"${MAMA}"`]) {
+    if (value === undefined) delete process.env.SAVED_PLACES
+    else process.env.SAVED_PLACES = value
+    assert.deepEqual(await ask('zur Mama'), { text: NOT_SAVED }, value)
+    assert.deepEqual(await ask('meiner Mutter', NOW, '14:00'), { text: NOT_SAVED }, value)
+    assert.equal(calls.length, 0, value)
+  }
+  assert.ok(!logged(log).includes('Erfundene'), 'the content of SAVED_PLACES was logged')
+  // Still broken: the place from the file and an ordinary stop work as before.
+  assert.equal((await ask('zum Gym')).text, `Zum Gym: ${SPOKEN}`)
+  assert.match((await ask('Gersthof')).text, /^Zu Gersthof: /)
+})
+
+test('the planner fails for a saved place: the usual apology, and the saved address is not logged', async () => {
+  process.env.SAVED_PLACES = JSON.stringify({ Mama: MAMA })
+  const log = mock.method(console, 'error', () => {})
+  const calls = serve({ planner: () => new Response(`<html>${MAMA}</html>`) })
+  assert.deepEqual(await ask('zur Mama'), { text: DOWN })
+  assert.deepEqual(calls.map(destination), [['any', `Wien, ${MAMA}`]])
+  assert.ok(!logged(log).includes('Erfundene'), 'the saved address was logged')
+})
+
+test('a saved address without a house number is still searched with the planner only', async () => {
+  process.env.SAVED_PLACES = JSON.stringify({ Mama: 'Erfundene Gasse' })
+  const calls = serve({ planner: () => ({ destination: { points: null }, trips: null }) })
+  assert.deepEqual(await ask('zur Mama'), { text: NOT_FOUND, retry: true })
+  assert.deepEqual(calls.map(destination), [['any', 'Wien, Erfundene Gasse']])
+})
+
+test('a name that only starts like a saved place still goes to the place search', async () => {
+  process.env.SAVED_PLACES = JSON.stringify({ Mama: MAMA })
+  const calls = serve({ nominatim: () => [], planner: () => ({ destination: { points: null }, trips: null }) })
+  for (const ziel of ['Mama Liu', 'Gymnasium']) assert.deepEqual(await ask(ziel), { text: NOT_FOUND, retry: true }, ziel)
+  assert.deepEqual(sentTo(calls, 'nominatim').map(({ url }) => url.searchParams.get('q')), ['Mama Liu', 'Gymnasium'])
 })

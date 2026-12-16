@@ -25,6 +25,17 @@ export const later = (minutes: number) =>
     NOW + minutes * 60_000,
   )
 
+/** One address as the planner's search sends it. */
+export const house = (street: string, buildingNumber: string, postcode = '1070', place = 'Wien') => ({
+  name: `${place}, ${street}  ${buildingNumber}`,
+  anyType: 'singlehouse',
+  object: `${street} `,
+  street: `${street} `,
+  buildingNumber,
+  postcode,
+  ref: { place, coords: '16.353372,48.199710' },
+})
+
 export type Call = { url: URL; init?: RequestInit; at: number }
 type Answers = {
   planner?: (query: URLSearchParams) => unknown

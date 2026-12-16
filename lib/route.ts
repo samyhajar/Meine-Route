@@ -1,5 +1,6 @@
 import defaultConfig from '../route.config.json' with { type: 'json' }
 import stopList from './stops.json' with { type: 'json' }
+import { savedPlace } from './places.ts'
 
 export type Config = { stop: string; diva: string; walkMinutes: number }
 /** What a timer needs later. Kept in the Alexa session, never on the server. */
@@ -45,6 +46,7 @@ const VIENNA_BOX = '16.18,48.33,16.58,48.11'
 const WALK = 'Fussweg'
 
 const NOT_FOUND = 'Das habe ich nicht gefunden. Sag mir am besten die Straße mit Hausnummer.'
+const NOT_SAVED = 'Diesen Ort habe ich nicht gespeichert.'
 const NO_ROUTE = 'Dafür finde ich gerade keine Verbindung.'
 const DOWN = 'Ich erreiche den Routenplaner gerade nicht. Versuch es gleich noch einmal.'
 
@@ -190,6 +192,7 @@ async function lookup(text: string): Promise<Place | null> {
   const wait = Math.max(nextLookup - Date.now(), 0)
   nextLookup = Date.now() + wait + 1000
   if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
+  nextLookup = Math.max(nextLookup, Date.now() + 1000) // a timer that fired late must not shorten the gap to the next request
   const params = new URLSearchParams({
     q: text,
     format: 'jsonv2',
@@ -228,8 +231,8 @@ async function lookup(text: string): Promise<Place | null> {
   return place
 }
 
-/** The whole answer for one journey. With `by`: for a route planned by arrival time. */
-function describe(journey: Journey, name: string, now: number, offset: number, cfg: Config, by?: Deadline): Answer {
+/** The whole answer for one journey, after `lead` ("Zu Gersthof"). With `by`: for a route planned by arrival time. */
+function describe(journey: Journey, lead: string, now: number, offset: number, cfg: Config, by?: Deadline): Answer {
   const { legs, rides, start, arrive } = journey
   const board = when(rides[0].points[0], offset)
   const leaveAt = start - cfg.walkMinutes * 60_000
@@ -246,7 +249,7 @@ function describe(journey: Journey, name: string, now: number, offset: number, c
   const lastWalk = legs.at(-1)!.mode.product === WALK ? Number(legs.at(-1)!.timeMinute) : 0
   const ride = (steps.length > 4 ? steps.slice(0, 2) : steps).join(', dann ')
   const text = [
-    `Zu ${name}:`,
+    `${lead}:`,
     ...(by
       ? [
           `Damit du ${by.tomorrow ? 'morgen ' : ''}um ${clock(by.at)} dort bist, ${leaveIn < 1 ? 'musst du jetzt sofort los.' : `geh um ${clock(leaveAt)} los, also ${inTime(leaveIn)}.`}`,
@@ -288,10 +291,14 @@ export async function route(ziel: string, now = Date.now(), cfg: Config = defaul
       // A time that has already passed today means tomorrow.
       by = today > now ? { at: today, tomorrow: false } : { at: today + 24 * 60 * 60_000, tomorrow: true }
     }
-    const stop = STOPS.get(key(ziel))
-    const house = stop ? undefined : address(ziel)
-    // Only place names go to Nominatim: never a stop the planner knows, never an address with a house number.
-    const place = stop || house ? null : await lookup(ziel)
+    // A saved place comes before every other search: its address is what I asked for.
+    const saved = savedPlace(ziel)
+    if (saved && !saved.address) return { text: NOT_SAVED }
+    const target = saved?.address?.split(',')[0] ?? ziel // "Beispielgasse 1, 1010 Wien" is asked for as "Beispielgasse 1"
+    const stop = STOPS.get(key(target))
+    const house = stop ? undefined : address(target)
+    // Only place names go to Nominatim: never a stop the planner knows, an address with a house number or a saved place.
+    const place = stop || house || saved ? null : await lookup(ziel)
     const signal = AbortSignal.timeout(4000) // for all planner requests of this question together
     const ask = (destination: Record<string, string>) => plan(cfg, (by?.at ?? earliest) + offset, by ? 'arr' : 'dep', signal, destination)
 
@@ -307,7 +314,7 @@ export async function route(ziel: string, now = Date.now(), cfg: Config = defaul
       // The planner's own search answers with loose matches ("Praterstraße 999" gives Praterstraße 9, "Gerngross"
       // gives Groß-Enzersdorf), so a candidate only counts if it is in Vienna and has the same street and house
       // number, or the same name.
-      const text = house ? `${house.street} ${house.number}` : ziel
+      const text = house ? `${house.street} ${house.number}` : target
       const res = await ask({ type_destination: 'any', name_destination: `Wien, ${text}`, ...(house && { anyObjFilter_destination: '8' }) })
       const points = Array.isArray(res.destination?.points) ? res.destination.points : list(res.destination?.points?.point)
       const fits = points.filter(
@@ -316,7 +323,7 @@ export async function route(ziel: string, now = Date.now(), cfg: Config = defaul
           p.ref.coords &&
           (house
             ? p.anyType === 'singlehouse' && key(p.street ?? '') === key(house.street) && sameNumber(house.number, p.buildingNumber)
-            : (p.anyType === 'stop' || p.anyType === 'poi') && key(p.object ?? '') === key(ziel)),
+            : (p.anyType === 'stop' || p.anyType === 'poi') && key(p.object ?? '') === key(target)),
       )
       // Several staircases of one house are fine. Two streets or two places of the same name are not.
       if (!fits.length || (house ? fits.some((p) => p.postcode !== fits[0].postcode) : fits.length > 1)) return { text: NOT_FOUND, retry: true }
@@ -325,6 +332,9 @@ export async function route(ziel: string, now = Date.now(), cfg: Config = defaul
       // Several candidates come without trips, so ask again for the one that fits.
       found = points.length === 1 && res.trips ? res : await ask(coord(lon, lat))
     }
+    // A saved place is called what I call it, not by its address.
+    const lead = saved?.say ?? `Zu ${name}`
+    if (saved) name = saved.name
 
     const journeys: Journey[] = list(found.trips)
       .map((trip) => list(trip.legs))
@@ -348,14 +358,14 @@ export async function route(ziel: string, now = Date.now(), cfg: Config = defaul
     const near = list(found.destination?.itdOdvAssignedStops).find((s) => s.stopID === cfg.diva)
     const onFoot = best && !best.rides.length ? (best.arrive - best.start) / 60_000 : near ? Number(near.distanceTime) : undefined
     if (onFoot !== undefined && (!best || !best.rides.length || (!by && earliest + onFoot * 60_000 < best.arrive)))
-      return { text: `Zu ${name}: Zu Fuß bist du am schnellsten, etwa ${minutes(onFoot)} ab der Haltestelle ${cfg.stop}.`, found: name }
+      return { text: `${lead}: Zu Fuß bist du am schnellsten, etwa ${minutes(onFoot)} ab der Haltestelle ${cfg.stop}.`, found: name }
     if (!best) {
       // Trips, but none that I can catch and that is on time.
-      const late = by && list(found.trips).length ? `Zu ${name}: Ich finde keine Verbindung, mit der du ${by.tomorrow ? 'morgen ' : ''}um ${clock(by.at)} dort bist.` : NO_ROUTE
+      const late = by && list(found.trips).length ? `${lead}: Ich finde keine Verbindung, mit der du ${by.tomorrow ? 'morgen ' : ''}um ${clock(by.at)} dort bist.` : NO_ROUTE
       return { text: late, found: name }
     }
     return {
-      ...describe(best, name, now, offset, cfg, by),
+      ...describe(best, lead, now, offset, cfg, by),
       found: name,
       legs: best.legs.map((leg) => {
         const [from, to] = [leg.points[0], leg.points.at(-1)!].map((p) => `${p.name} ${p.dateTime.rtTime || p.dateTime.time}`)

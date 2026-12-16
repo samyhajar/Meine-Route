@@ -8,6 +8,7 @@
           "slots": [{ "name": "ziel", "type": "AMAZON.SearchQuery" }],
           "samples": [
             "nach {ziel}",
+            "nach dem {ziel}",
             "zu {ziel}",
             "zur {ziel}",
             "zum {ziel}",
@@ -34,10 +35,12 @@
           "slots": [{ "name": "ziel", "type": "AMAZON.SearchQuery" }],
           "samples": [
             "wann ich los muss nach {ziel}",
+            "wann ich los muss nach dem {ziel}",
             "wann ich los muss zu {ziel}",
             "wann ich los muss zur {ziel}",
             "wann ich los muss zum {ziel}",
             "wann muss ich los nach {ziel}",
+            "wann muss ich los nach dem {ziel}",
             "wann muss ich los zu {ziel}",
             "wann muss ich los zur {ziel}",
             "wann muss ich los zum {ziel}",

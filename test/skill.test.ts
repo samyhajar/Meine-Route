@@ -3,7 +3,7 @@ import { afterEach, mock, test } from 'node:test'
 import type { RequestEnvelope } from 'ask-sdk-model'
 import config from '../route.config.json' with { type: 'json' }
 import { handle } from '../lib/skill.ts'
-import { later, leg, NOW, serve, trip, type Call } from './helpers.ts'
+import { house, later, leg, NOW, serve, trip, type Call } from './helpers.ts'
 
 const WALK = config.walkMinutes
 const HINT = 'Wohin möchtest du? Sag zum Beispiel: nach Gerngross.'
@@ -53,8 +53,8 @@ const tramIn = (leaveIn: number) => ({
   destination: { points: { point: { name: 'Wien, Gersthof' } } },
   trips: [trip(leg('41', `Wien ${config.stop}`, later(leaveIn + WALK), 'Wien Gersthof (Gentzgasse)', later(leaveIn + WALK + 5)))],
 })
-const routeText = (leave: string, leaveIn: number) =>
-  `Zu Gersthof: ${leave} Nimm um ${uhr(leaveIn + WALK)} die Linie 41 bis Gersthof. Du bist um ${uhr(leaveIn + WALK + 5)} dort.`
+const routeText = (leave: string, leaveIn: number, to = 'Zu Gersthof') =>
+  `${to}: ${leave} Nimm um ${uhr(leaveIn + WALK)} die Linie 41 bis Gersthof. Du bist um ${uhr(leaveIn + WALK + 5)} dort.`
 
 // What the skill saves with a timer offer: leave in 12 minutes, at 10:27, for the 41.
 const saved = { leaveAt: NOW + 12 * 60_000, line: 'die Linie 41', walkMinutes: WALK }
@@ -121,7 +121,10 @@ const asksWhereTo = (res: Sent) => asks(res, HINT, {})
 const tokenNotLogged = (log: { mock: { calls: { arguments: unknown[] }[] } }) =>
   assert.ok(!JSON.stringify(log.mock.calls.map((call) => call.arguments)).includes(TOKEN), 'the access token was logged')
 
-afterEach(() => mock.restoreAll())
+afterEach(() => {
+  mock.restoreAll()
+  delete process.env.SAVED_PLACES
+})
 
 for (const [name, request] of [
   ['LaunchRequest', { type: 'LaunchRequest' }],
@@ -460,8 +463,9 @@ const byTwo = () => ({
   destination: { points: { point: { name: 'Wien, Praterstern' } } },
   trips: [toPraterstern('13:32', '13:50', '13:54'), toPraterstern('13:38', '13:59', '14:08')],
 })
-const ARRIVAL =
-  'Zu Praterstern: Damit du um vierzehn Uhr dort bist, geh um dreizehn Uhr zweiundzwanzig los, also in 48 Minuten. Nimm die Linie 41 bis Schottentor, dann die U2 bis Praterstern. Du bist um dreizehn Uhr vierundfünfzig dort.'
+const ARRIVAL_ROUTE =
+  'Damit du um vierzehn Uhr dort bist, geh um dreizehn Uhr zweiundzwanzig los, also in 48 Minuten. Nimm die Linie 41 bis Schottentor, dann die U2 bis Praterstern. Du bist um dreizehn Uhr vierundfünfzig dort.'
+const ARRIVAL = `Zu Praterstern: ${ARRIVAL_ROUTE}`
 const leaveAt1322 = { leaveAt: at('13:22'), line: 'die Linie 41', walkMinutes: 10 }
 
 test('arrive by 14:00: destination, then the time, then the route with when to leave, then two timers', async () => {
@@ -524,4 +528,41 @@ test('what was saved for the arrival dialog is checked before it is used', async
 
 test('a new destination by arrival time replaces an open timer offer', async () => {
   asks(await send(arriveAt('Praterstern'), { attributes: asked }), WHEN, { ziel: 'Praterstern' }, WHEN_HINT)
+})
+
+// Saved places. Mama's real address is private and only in the environment variable SAVED_PLACES, so this one is invented.
+const NOT_SAVED = 'Diesen Ort habe ich nicht gespeichert.'
+const sentAsAddress = (calls: Call[]) => calls.map(({ url }) => [url.searchParams.get('type_destination'), url.searchParams.get('name_destination')])
+
+test('"zum Gym" from now: the saved address is planned, said as "Zum Gym", with the timer offer', async () => {
+  const calls = serve({ planner: () => ({ destination: { points: { point: house('Dominikanerbastei', '15', '1010') } }, trips: tramIn(12).trips }) })
+  for (const ziel of ['Gym', 'dem Gym', 'Fitnessstudio']) asks(await send(routeTo(ziel)), `${routeText('Geh in 12 Minuten los.', 12, 'Zum Gym')} ${OFFER}`, offered, OFFER)
+  assert.deepEqual(sentAsAddress(calls), Array(3).fill(['any', 'Wien, Dominikanerbastei 15']))
+})
+
+test('"zur Mama" by 14:00: the time question, then "Zur Mama" with when to leave, then two timers', async () => {
+  process.env.SAVED_PLACES = JSON.stringify({ Mama: 'Erfundene Gasse 3' })
+  let calls = serve({ planner: () => ({ ...byTwo(), destination: { points: { point: house('Erfundene Gasse', '3') } } }), timers: timerSet })
+  const where = await send(arriveAt('meiner Mama'), { now: at('12:34') })
+  asks(where, WHEN, { ziel: 'meiner Mama' }, WHEN_HINT)
+  assert.equal(calls.length, 0)
+
+  const route = await send(by('14:00'), { attributes: where.sessionAttributes, now: at('12:34') })
+  asks(route, `Zur Mama: ${ARRIVAL_ROUTE} ${OFFER}`, { timer: leaveAt1322 }, OFFER)
+  assert.deepEqual(sentAsAddress(calls), [['any', 'Wien, Erfundene Gasse 3']])
+  assert.equal(calls[0].url.searchParams.get('itdTripDateTimeDepArr'), 'arr')
+
+  const minutes = await send(yes, { attributes: route.sessionAttributes, now: at('12:34') + 20_000 })
+  asks(minutes, BEFORE, { timer: leaveAt1322, asked: true })
+  calls = serve({ timers: timerSet })
+  const done = await send(before('10'), { attributes: minutes.sessionAttributes, now: at('12:35') })
+  ended(done, 'Okay, ich erinnere dich um dreizehn Uhr zwölf und dann um dreizehn Uhr zweiundzwanzig, wenn du los musst.')
+  assert.deepEqual(timers(calls), [leaveNow('PT47M0S'), headsUp('PT37M0S', 10)])
+})
+
+test('"zur Mama" without SAVED_PLACES: "Diesen Ort habe ich nicht gespeichert.", no request, and the session ends', async () => {
+  const calls = serve({})
+  ended(await send(routeTo('Mama')), NOT_SAVED)
+  ended(await send(by('14:00'), { attributes: { ziel: 'meiner Mama' }, now: at('12:34') }), NOT_SAVED)
+  assert.equal(calls.length, 0)
 })
